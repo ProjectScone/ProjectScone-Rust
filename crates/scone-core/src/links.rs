@@ -131,7 +131,7 @@ impl Engine {
         Ok(())
     }
 
-    fn find_link(
+    pub(crate) fn find_link(
         &self,
         space: &ScopedSpace,
         from_fact: i64,

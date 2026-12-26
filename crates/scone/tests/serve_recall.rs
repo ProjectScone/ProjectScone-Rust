@@ -195,3 +195,44 @@ async fn the_cut_is_asked_for_over_http() {
     let (status, _) = call(&app, "GET", "/v1/recall?q=crane&cutoff=true", None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn session_turns_bring_what_was_said_either_side() {
+    let (_dir, app) = app_with(&UNRELATED).await;
+    let talk = [
+        "Which month suits you?",
+        "The zeppelin hangar opens in June.",
+        "June it is, then.",
+    ];
+    for turn in talk {
+        let body = json!({
+            "content": turn, "kind": "conversation", "metadata": {"session_id": "s1"}
+        });
+        let (status, _) = call(&app, "POST", "/v1/episodes", Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let base = "/v1/recall?q=zeppelin%20hangar&limit=1&lanes=text";
+    let (_, alone) = call(&app, "GET", base, None).await;
+    assert_eq!(texts(&alone), [talk[1]]);
+    assert!(alone.get("session_turns").is_none());
+
+    let (status, beside) = call(&app, "GET", &format!("{base}&session_turns=1"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let shown: Vec<&str> = beside["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(shown, [talk[1], talk[0], talk[2]]);
+    assert_eq!(beside["session_turns"]["added"], 2);
+    let (_, events) = call(&app, "GET", "/v1/events?kind=recall&limit=1", None).await;
+    assert_eq!(
+        events["events"][0]["payload"]["session_turns"],
+        beside["session_turns"]
+    );
+
+    let (status, refused) = call(&app, "GET", &format!("{base}&session_turns=5"), None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(refused["error"].as_str().unwrap().contains("session_turns"));
+}

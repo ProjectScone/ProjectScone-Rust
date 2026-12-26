@@ -99,21 +99,25 @@ fn a_dead_server_times_out_instead_of_hanging_forever() {
 }
 
 #[test]
-fn openai_compatible_sends_think_only_when_set() {
+fn openai_compatible_asks_for_reasoning_only_when_told() {
     let body = r#"{"choices":[{"message":{"content":"hi"}}]}"#;
-    let (url, handle) = stub_once(body);
-    let p = OpenAiCompatible::new(&url, "m", None).with_think(false);
-    p.answer_with_system("s", "q", "c").unwrap();
-    let req = handle.join().unwrap();
-    let compact: String = req.split_whitespace().collect();
-    assert!(compact.contains("\"think\":false"), "{req}");
+    for (think, effort) in [(false, "none"), (true, "medium")] {
+        let (url, handle) = stub_once(body);
+        let p = OpenAiCompatible::new(&url, "m", None).with_think(think);
+        p.answer_with_system("s", "q", "c").unwrap();
+        let req = handle.join().unwrap();
+        let (_, sent) = req.split_once("\r\n\r\n").unwrap();
+        let sent: serde_json::Value = serde_json::from_str(sent).unwrap();
+        assert_eq!(sent["reasoning_effort"], effort);
+        assert!(sent.get("think").is_none(), "{sent}");
+    }
 
     let (url2, handle2) = stub_once(body);
     let p2 = OpenAiCompatible::new(&url2, "m", None);
     p2.answer_with_system("s", "q", "c").unwrap();
     let req2 = handle2.join().unwrap();
     assert!(
-        !req2.contains("think"),
+        !req2.contains("think") && !req2.contains("reasoning"),
         "unset think must not travel: {req2}"
     );
 }

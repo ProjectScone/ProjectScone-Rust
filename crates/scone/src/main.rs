@@ -117,6 +117,10 @@ enum Cmd {
         /// Stop where the vector scores fall away (needs --lanes vector)
         #[arg(long)]
         cutoff: bool,
+        /// Also bring this many turns (up to 4) said either side of each
+        /// recalled one, for episodes labelled with a session_id
+        #[arg(long, default_value_t = 0)]
+        session_turns: usize,
     },
     /// Claude Code hook handler (reads hook JSON on stdin, fail-open)
     Hook {
@@ -171,7 +175,7 @@ enum Cmd {
         #[arg(long, default_value_t = 300)]
         interval_secs: u64,
     },
-    /// Export the space as JSONL to stdout (episodes, aliases, facts)
+    /// Export the space as JSONL to stdout (episodes, aliases, facts, links)
     Export,
     /// Import a JSONL export into the space (idempotent)
     Import {
@@ -316,6 +320,16 @@ fn llm_from_config(dir: &std::path::Path) -> Result<Option<Box<dyn LlmProvider>>
         })?),
         None => None,
     };
+    let compatible = |base_url: String, model: String| -> Result<Box<dyn LlmProvider>, String> {
+        let provider = OpenAiCompatible::new(&base_url, &model, api_key.clone());
+        let Some(think) = llm.get("think") else {
+            return Ok(Box::new(provider));
+        };
+        let on = think
+            .as_bool()
+            .ok_or_else(|| format!("config [llm] think must be true or false, got {think}"))?;
+        Ok(Box::new(provider.with_think(on)))
+    };
     let model = get("model");
     let need_model = || {
         model
@@ -324,20 +338,23 @@ fn llm_from_config(dir: &std::path::Path) -> Result<Option<Box<dyn LlmProvider>>
     };
     match provider.as_str() {
         "none" => Ok(None),
-        "ollama" => Ok(Some(Box::new(OpenAiCompatible::new(
-            &get("base_url").unwrap_or_else(|| "http://localhost:11434/v1".into()),
-            &need_model()?,
-            api_key,
-        )))),
-        "openai" => Ok(Some(Box::new(OpenAiCompatible::new(
-            &get("base_url").unwrap_or_else(|| "https://api.openai.com/v1".into()),
-            &need_model()?,
-            api_key,
-        )))),
+        "ollama" => Ok(Some(compatible(
+            get("base_url").unwrap_or_else(|| "http://localhost:11434/v1".into()),
+            need_model()?,
+        )?)),
+        "openai" => Ok(Some(compatible(
+            get("base_url").unwrap_or_else(|| "https://api.openai.com/v1".into()),
+            need_model()?,
+        )?)),
+        "anthropic" if llm.get("think").is_some() => {
+            Err("config [llm] think is for ollama and openai, not anthropic".into())
+        }
         "anthropic" => Ok(Some(Box::new(AnthropicProvider::new(
             &get("base_url").unwrap_or_else(|| "https://api.anthropic.com".into()),
             &need_model()?,
-            &api_key.ok_or("anthropic needs api_key_env in config")?,
+            &api_key
+                .clone()
+                .ok_or("anthropic needs api_key_env in config")?,
         )))),
         other => Err(format!("unknown llm provider {other:?} in config")),
     }
@@ -560,6 +577,7 @@ fn run() -> Result<(), String> {
             diversity,
             no_rerank,
             cutoff,
+            session_turns,
         } => {
             let space = auth::resolve(&mut engine, &cli.space, true).map_err(|e| e.to_string())?;
             let opts = RecallOpts {
@@ -577,6 +595,7 @@ fn run() -> Result<(), String> {
                 diversity: *diversity,
                 rerank: !no_rerank,
                 cutoff: *cutoff,
+                session_turns: *session_turns,
                 ..Default::default()
             };
             let pack = engine
@@ -596,6 +615,9 @@ fn run() -> Result<(), String> {
             }
             if let Some(trace) = &pack.cutoff {
                 println!("cutoff: {}", trace.why);
+            }
+            if let Some(trace) = &pack.session_turns {
+                println!("session turns: {}", trace.why());
             }
             for f in &pack.facts {
                 println!(
@@ -1112,8 +1134,27 @@ fn run() -> Result<(), String> {
             let report = engine
                 .import_jsonl(&space, &data)
                 .map_err(|e| e.to_string())?;
+            for why in &report.links_refused {
+                eprintln!("link left out: {why}");
+            }
+            let mut also = String::new();
+            for (count, one, many) in [
+                (report.links, "link", "links"),
+                (
+                    report.facts_updated,
+                    "fact brought up to date",
+                    "facts brought up to date",
+                ),
+            ] {
+                if count > 0 {
+                    also.push_str(&format!(
+                        ", {count} {}",
+                        if count == 1 { one } else { many }
+                    ));
+                }
+            }
             println!(
-                "imported {} episode{} ({} deduplicated), {} fact{}, {} alias{}",
+                "imported {} episode{} ({} deduplicated), {} fact{}, {} alias{}{also}",
                 report.episodes,
                 if report.episodes == 1 { "" } else { "s" },
                 report.deduplicated,

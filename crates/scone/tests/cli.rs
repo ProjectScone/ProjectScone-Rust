@@ -1150,3 +1150,122 @@ fn delete_space_needs_the_name_repeated_and_leaves_the_neighbour() {
         .success()
         .stdout(predicates::str::contains("a note for other"));
 }
+
+fn asked_with_config(dir: &std::path::Path, llm: &str) -> serde_json::Value {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 65536];
+        let mut request = String::new();
+        while !(request.contains("\r\n\r\n") && request.trim_end().ends_with('}')) {
+            let n = sock.read(&mut buf).unwrap();
+            request.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        let body = r#"{"choices":[{"message":{"content":"noted"}}]}"#;
+        write!(
+            sock,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        request
+    });
+    std::fs::write(
+        dir.join("config.toml"),
+        format!("[llm]\nbase_url = \"http://{addr}\"\nmodel = \"stub\"\n{llm}"),
+    )
+    .unwrap();
+    scone(dir).args(["ask", "anything?"]).assert().success();
+    let request = handle.join().unwrap();
+    let (_, sent) = request.split_once("\r\n\r\n").unwrap();
+    serde_json::from_str(sent).unwrap()
+}
+
+#[test]
+fn config_says_whether_the_model_reasons() {
+    let dir = tempfile::tempdir().unwrap();
+    scone(dir.path())
+        .args(["add", "--note", "a note to ask about"])
+        .assert()
+        .success();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[llm]\nprovider = \"none\"\nthink = false\n",
+    )
+    .unwrap();
+    scone(dir.path())
+        .args(["search", "a note"])
+        .assert()
+        .success();
+    for (llm, effort) in [
+        ("provider = \"openai\"\nthink = false\n", Some("none")),
+        ("provider = \"ollama\"\nthink = true\n", Some("medium")),
+        ("provider = \"openai\"\n", None),
+    ] {
+        let sent = asked_with_config(dir.path(), llm);
+        assert_eq!(sent["reasoning_effort"].as_str(), effort, "{llm}");
+    }
+    for (llm, why) in [
+        ("provider = \"openai\"\nthink = \"no\"\n", "true or false"),
+        ("provider = \"anthropic\"\nthink = false\n", "not anthropic"),
+    ] {
+        std::fs::write(
+            dir.path().join("config.toml"),
+            format!("[llm]\nmodel = \"stub\"\n{llm}"),
+        )
+        .unwrap();
+        scone(dir.path())
+            .args(["ask", "anything?"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(why));
+    }
+}
+
+#[test]
+fn an_import_brings_sessions_and_search_shows_the_turns_beside_a_match() {
+    use predicates::prelude::PredicateBooleanExt;
+    let dir = tempfile::tempdir().unwrap();
+    let turns = [
+        "Which month suits you?",
+        "The zeppelin hangar opens in June.",
+        "June it is, then.",
+    ];
+    let lines: Vec<String> = turns
+        .iter()
+        .map(|turn| {
+            serde_json::json!({
+                "type": "episode", "kind": "conversation", "content": turn,
+                "created_at": "2024-03-02T12:00:00.000Z", "metadata": {"session_id": "s1"},
+            })
+            .to_string()
+        })
+        .collect();
+    let path = dir.path().join("talk.jsonl");
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    scone(dir.path())
+        .arg("import")
+        .arg(&path)
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("imported 3 episodes"));
+    let search = |extra: &[&str]| {
+        let mut command = scone(dir.path());
+        command.args([
+            "search",
+            "zeppelin hangar",
+            "--limit",
+            "1",
+            "--lanes",
+            "text",
+        ]);
+        command.args(extra).assert().success()
+    };
+    search(&[]).stdout(predicates::str::contains(turns[2]).not());
+    search(&["--session-turns", "1"])
+        .stdout(predicates::str::contains(turns[0]))
+        .stdout(predicates::str::contains(turns[2]))
+        .stdout(predicates::str::contains("2 passage(s) added"));
+}

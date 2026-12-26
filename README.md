@@ -68,10 +68,29 @@ A recall can be narrowed and shaped per query, from `scone search` or as
 | Diversity | `--diversity 0.5` | `diversity=0.5` | Fill places by maximal marginal relevance so near-copies take one; refused beside an active reranker |
 | Rerank | `--no-rerank` | `rerank=false` | Leave the attached reranker out of one recall |
 | Cutoff | `--cutoff` | `cutoff=true` | Return fewer than the limit where the vector scores fall away; vector lane only, suited to one-fact lookups |
+| Session turns | `--session-turns 2` | `session_turns=2` | Bring up to 4 turns said either side of each recalled one, on top of the limit |
 
-Phrases, diversity and the cutoff each record what they did in the recall's
-evidence event: how many passages the phrases dropped, how many places diversity
-gave to other passages, and where the cutoff fell and why.
+Phrases, diversity, the cutoff and session turns each record what they did in
+the recall's evidence event: how many passages the phrases dropped, how many
+places diversity gave to other passages, where the cutoff fell and why, and how
+many turns were brought.
+
+Session turns are for a store that keeps one conversation turn per episode, each
+labelled with a `session_id` in its metadata. A neighbour is a turn of the same
+session and kind within 100 episode ids. One the recall's own filters or phrases
+rule out is not brought, and the turn beyond it is not brought in its place.
+
+`scone export` writes a space as JSON lines: episodes with their tags and
+metadata, entity aliases, facts with their history, and the links between facts.
+`scone import` can be repeated. A fact already in the space moves on to what the
+export saw decided about it, never back: an old export does not reopen a fact
+that has been closed or declined since. Whether a fact already there is excluded
+stays as it is. Where an imported fact and one already there answer the same
+question, the later one holds, as when they are learned one after the other.
+
+For a reasoning model, `think = false` under `[llm]` in `config.toml` asks an
+`ollama` or `openai` provider for no reasoning and `think = true` for medium
+effort; the model has to support it. Without it the model's own default stands.
 
 `scone serve` reads its keys from `config.toml` (`[[server.keys]]`), each bound
 to one space and a role (`read`, `write`, `review` or `full`). Besides recall,
