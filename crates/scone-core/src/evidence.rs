@@ -186,6 +186,7 @@ impl Engine {
             "phrases":pack.phrases.as_ref().map(crate::phrases::PhraseTrace::json),
             "diversity":pack.diversity.as_ref().map(crate::diversity::DiversityTrace::json),
             "cutoff":pack.cutoff.as_ref().map(crate::cutoff::CutoffTrace::json),
+            "session_turns":pack.session_turns.as_ref().map(crate::session_turns::SessionTurnsTrace::json),
             "coverage":"HTTP recall; returned items only; lane ranks unavailable"
         }),None)?;
         receipt["recorded"]

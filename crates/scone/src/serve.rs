@@ -458,6 +458,7 @@ struct RecallQuery {
     /// End the answer where the vector scores fall away. Vector lane only,
     /// no reranker; the question is then not decomposed.
     cutoff: Option<bool>,
+    session_turns: Option<usize>,
 }
 
 /// Every value given for `name`, in order: a parameter that repeats, such
@@ -514,6 +515,7 @@ async fn get_recall(
         diversity: query.diversity,
         rerank: query.rerank.unwrap_or(true),
         cutoff,
+        session_turns: query.session_turns.unwrap_or(0),
         ..Default::default()
     };
     match with_engine(&state, &headers, |engine, space| {
@@ -548,6 +550,9 @@ async fn get_recall(
             }
             if let Some(trace) = &pack.cutoff {
                 body["cutoff"] = trace.json();
+            }
+            if let Some(trace) = &pack.session_turns {
+                body["session_turns"] = trace.json();
             }
             Json(body).into_response()
         }

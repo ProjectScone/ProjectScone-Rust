@@ -117,6 +117,10 @@ enum Cmd {
         /// Stop where the vector scores fall away (needs --lanes vector)
         #[arg(long)]
         cutoff: bool,
+        /// Also bring this many turns (up to 4) said either side of each
+        /// recalled one, for episodes labelled with a session_id
+        #[arg(long, default_value_t = 0)]
+        session_turns: usize,
     },
     /// Claude Code hook handler (reads hook JSON on stdin, fail-open)
     Hook {
@@ -560,6 +564,7 @@ fn run() -> Result<(), String> {
             diversity,
             no_rerank,
             cutoff,
+            session_turns,
         } => {
             let space = auth::resolve(&mut engine, &cli.space, true).map_err(|e| e.to_string())?;
             let opts = RecallOpts {
@@ -577,6 +582,7 @@ fn run() -> Result<(), String> {
                 diversity: *diversity,
                 rerank: !no_rerank,
                 cutoff: *cutoff,
+                session_turns: *session_turns,
                 ..Default::default()
             };
             let pack = engine
@@ -596,6 +602,9 @@ fn run() -> Result<(), String> {
             }
             if let Some(trace) = &pack.cutoff {
                 println!("cutoff: {}", trace.why);
+            }
+            if let Some(trace) = &pack.session_turns {
+                println!("session turns: {}", trace.why());
             }
             for f in &pack.facts {
                 println!(

@@ -22,6 +22,7 @@ mod portability;
 pub mod profile;
 mod recall;
 pub mod rerank;
+pub mod session_turns;
 pub mod spaces;
 mod tags;
 pub mod temporal;

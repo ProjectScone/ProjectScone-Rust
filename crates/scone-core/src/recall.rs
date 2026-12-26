@@ -10,6 +10,7 @@ use crate::cutoff::{self, CutoffTrace};
 use crate::diversity::{self, DiversityTrace, MAX_DIVERSIFIED};
 use crate::error::{Result, SconeError};
 use crate::phrases::{self, Dropped, PhraseTrace, Phrases};
+use crate::session_turns::{self, SessionTurnsTrace};
 
 const CANDIDATES_PER_GENERATOR: usize = 50;
 
@@ -203,6 +204,49 @@ pub struct RecallOpts {
     /// the vector lane alone, no reranker and no decomposition, the
     /// setting it was measured in.
     pub cutoff: bool,
+    pub session_turns: usize,
+}
+
+/// What a recall's filters ask of an episode `e`, as SQL. The source prefix
+/// is matched with substr(), never LIKE, so "%" and "_" in it are literal.
+pub(crate) struct Narrowing {
+    pub(crate) sql: String,
+    pub(crate) params: Vec<rusqlite::types::Value>,
+}
+
+impl Narrowing {
+    fn of(opts: &RecallOpts) -> Self {
+        let mut sql = String::new();
+        let mut params: Vec<rusqlite::types::Value> = Vec::new();
+        if !opts.tags.is_empty() {
+            sql.push_str(&format!(
+                " AND (SELECT count(DISTINCT t.name) FROM episode_tags et
+                       JOIN tags t ON t.id = et.tag_id
+                       WHERE et.episode_id = e.id AND t.name IN ({})) = {}",
+                vec!["?"; opts.tags.len()].join(","),
+                opts.tags.len()
+            ));
+            params.extend(opts.tags.iter().map(|t| t.trim().to_lowercase().into()));
+        }
+        if let Some(kind) = &opts.kind {
+            sql.push_str(" AND e.kind = ?");
+            params.push(kind.clone().into());
+        }
+        if let Some(prefix) = &opts.source_prefix {
+            sql.push_str(" AND substr(e.source, 1, ?) = ?");
+            params.push((prefix.chars().count() as i64).into());
+            params.push(prefix.clone().into());
+        }
+        if let Some(since) = &opts.since {
+            sql.push_str(" AND e.created_at >= ?");
+            params.push(since.clone().into());
+        }
+        if let Some(until) = &opts.until {
+            sql.push_str(" AND e.created_at <= ?");
+            params.push(until.clone().into());
+        }
+        Self { sql, params }
+    }
 }
 
 impl Default for RecallOpts {
@@ -224,6 +268,7 @@ impl Default for RecallOpts {
             diversity: None,
             rerank: true,
             cutoff: false,
+            session_turns: 0,
         }
     }
 }
@@ -291,6 +336,7 @@ pub struct ContextPack {
     pub diversity: Option<DiversityTrace>,
     /// Where `cutoff` cut the answer; `None` unless it was asked for.
     pub cutoff: Option<CutoffTrace>,
+    pub session_turns: Option<SessionTurnsTrace>,
 }
 
 impl ContextPack {
@@ -316,6 +362,7 @@ impl Engine {
         let asked = asked_lanes(&opts.lanes)?;
         let (run_vector, run_text) = (asked.contains(&"vector"), asked.contains(&"text"));
         phrases::check(&opts.require, &opts.exclude)?;
+        session_turns::check(opts.session_turns)?;
         let reranking = opts.rerank && self.reranker.is_some();
         if opts.cutoff {
             // Measured on cosines alone: a fused, reranked or decomposed
@@ -458,69 +505,22 @@ impl Engine {
         // Truth re-verification: candidates materialize FROM SQLite or not
         // at all; vector hits are space-filtered here too.
         let mut items = Vec::new();
+        let narrowing = Narrowing::of(opts);
         {
-            // Tag focus (AND semantics): the episode must carry every
-            // requested tag (normalized lowercase).
-            let normalized_tags: Vec<String> =
-                opts.tags.iter().map(|t| t.trim().to_lowercase()).collect();
-            let tag_filter = if normalized_tags.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " AND (SELECT count(DISTINCT t.name) FROM episode_tags et
-                           JOIN tags t ON t.id = et.tag_id
-                           WHERE et.episode_id = e.id AND t.name IN ({})) = {}",
-                    normalized_tags
-                        .iter()
-                        .map(|_| "?")
-                        .collect::<Vec<_>>()
-                        .join(","),
-                    normalized_tags.len()
-                )
-            };
-            // Kind, source prefix and the created_at bounds narrow the same
-            // way tags do: on the candidates fusion produced, so a filter
-            // that matches nothing in the candidate window yields nothing.
-            // The prefix is matched with substr(), never LIKE, so "%" and
-            // "_" in a path or URL are literal.
-            let mut narrow = String::new();
-            let mut narrow_params: Vec<rusqlite::types::Value> = Vec::new();
-            if let Some(kind) = &opts.kind {
-                narrow.push_str(" AND e.kind = ?");
-                narrow_params.push(kind.clone().into());
-            }
-            if let Some(prefix) = &opts.source_prefix {
-                narrow.push_str(" AND substr(e.source, 1, ?) = ?");
-                narrow_params.push((prefix.chars().count() as i64).into());
-                narrow_params.push(prefix.clone().into());
-            }
-            if let Some(since) = &opts.since {
-                narrow.push_str(" AND e.created_at >= ?");
-                narrow_params.push(since.clone().into());
-            }
-            if let Some(until) = &opts.until {
-                narrow.push_str(" AND e.created_at <= ?");
-                narrow_params.push(until.clone().into());
-            }
             let sql = format!(
                 "SELECT c.episode_id, c.start_byte, c.end_byte, e.content, e.source,
                         e.created_at,
                         (julianday('now') - julianday(e.created_at)) AS age_days
                  FROM chunks c JOIN episodes e ON e.id = c.episode_id
-                 WHERE c.id = ?1 AND e.space_id = ?2{tag_filter}{narrow}"
+                 WHERE c.id = ?1 AND e.space_id = ?2{}",
+                narrowing.sql
             );
             let mut stmt = self.conn.prepare(&sql)?;
             for (chunk_id, fused_score) in &fused {
-                let mut params: Vec<Box<dyn rusqlite::types::ToSql>> =
-                    vec![Box::new(*chunk_id as i64), Box::new(space.id())];
-                for tag in &normalized_tags {
-                    params.push(Box::new(tag.clone()));
-                }
-                for value in &narrow_params {
-                    params.push(Box::new(value.clone()));
-                }
+                let ids: [rusqlite::types::Value; 2] =
+                    [(*chunk_id as i64).into(), space.id().into()];
                 let row = stmt.query_row(
-                    rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())),
+                    rusqlite::params_from_iter(ids.iter().chain(&narrowing.params)),
                     |r| {
                         Ok((
                             r.get::<_, i64>(0)?,
@@ -705,6 +705,12 @@ impl Engine {
             }
         }
         let mut items = expanded;
+        let mut turns_trace = None;
+        if opts.session_turns > 0 {
+            let (with_turns, trace) = self.with_session_turns(space, items, opts, &narrowing)?;
+            items = with_turns;
+            turns_trace = Some(trace);
+        }
 
         // Budget rule (pinned): the top item always survives; the budget
         // truncates strictly after it.
@@ -757,6 +763,7 @@ impl Engine {
             phrases: phrase_trace,
             diversity: diversity_trace,
             cutoff: cutoff_trace,
+            session_turns: turns_trace,
         })
     }
 
