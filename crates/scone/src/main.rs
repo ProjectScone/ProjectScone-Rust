@@ -320,6 +320,16 @@ fn llm_from_config(dir: &std::path::Path) -> Result<Option<Box<dyn LlmProvider>>
         })?),
         None => None,
     };
+    let compatible = |base_url: String, model: String| -> Result<Box<dyn LlmProvider>, String> {
+        let provider = OpenAiCompatible::new(&base_url, &model, api_key.clone());
+        let Some(think) = llm.get("think") else {
+            return Ok(Box::new(provider));
+        };
+        let on = think
+            .as_bool()
+            .ok_or_else(|| format!("config [llm] think must be true or false, got {think}"))?;
+        Ok(Box::new(provider.with_think(on)))
+    };
     let model = get("model");
     let need_model = || {
         model
@@ -328,20 +338,23 @@ fn llm_from_config(dir: &std::path::Path) -> Result<Option<Box<dyn LlmProvider>>
     };
     match provider.as_str() {
         "none" => Ok(None),
-        "ollama" => Ok(Some(Box::new(OpenAiCompatible::new(
-            &get("base_url").unwrap_or_else(|| "http://localhost:11434/v1".into()),
-            &need_model()?,
-            api_key,
-        )))),
-        "openai" => Ok(Some(Box::new(OpenAiCompatible::new(
-            &get("base_url").unwrap_or_else(|| "https://api.openai.com/v1".into()),
-            &need_model()?,
-            api_key,
-        )))),
+        "ollama" => Ok(Some(compatible(
+            get("base_url").unwrap_or_else(|| "http://localhost:11434/v1".into()),
+            need_model()?,
+        )?)),
+        "openai" => Ok(Some(compatible(
+            get("base_url").unwrap_or_else(|| "https://api.openai.com/v1".into()),
+            need_model()?,
+        )?)),
+        "anthropic" if llm.get("think").is_some() => {
+            Err("config [llm] think is for ollama and openai, not anthropic".into())
+        }
         "anthropic" => Ok(Some(Box::new(AnthropicProvider::new(
             &get("base_url").unwrap_or_else(|| "https://api.anthropic.com".into()),
             &need_model()?,
-            &api_key.ok_or("anthropic needs api_key_env in config")?,
+            &api_key
+                .clone()
+                .ok_or("anthropic needs api_key_env in config")?,
         )))),
         other => Err(format!("unknown llm provider {other:?} in config")),
     }

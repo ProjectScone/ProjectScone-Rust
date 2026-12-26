@@ -233,9 +233,9 @@ impl OpenAiCompatible {
         self
     }
 
-    /// Control thinking on reasoning models (Ollama passes `think`
-    /// through; real OpenAI endpoints reject unknown fields, so the
-    /// field is only serialized when explicitly set).
+    /// Control thinking on reasoning models: `reasoning_effort` none for
+    /// false and medium for true, which Ollama and OpenAI's own endpoints
+    /// both read. Unset leaves the field out and the model's default on.
     pub fn with_think(mut self, think: bool) -> Self {
         self.think = Some(think);
         self
@@ -254,7 +254,7 @@ impl OpenAiCompatible {
             ],
         });
         if let Some(think) = self.think {
-            body["think"] = serde_json::Value::Bool(think);
+            body["reasoning_effort"] = if think { "medium" } else { "none" }.into();
         }
         if let Some(temperature) = self.temperature
             && let Some(value) = serde_json::Number::from_f64(f64::from(temperature))
