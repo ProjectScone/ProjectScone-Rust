@@ -347,7 +347,7 @@ impl Engine {
 /// that is actually newer may supersede: backfilling an old document
 /// must not overwrite what has been learned since (I2/I3). Returns how
 /// many older facts were closed.
-fn settle_active_fact(
+pub(crate) fn settle_active_fact(
     tx: &rusqlite::Transaction<'_>,
     space_id: i64,
     subject: i64,

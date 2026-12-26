@@ -171,7 +171,7 @@ enum Cmd {
         #[arg(long, default_value_t = 300)]
         interval_secs: u64,
     },
-    /// Export the space as JSONL to stdout (episodes, aliases, facts)
+    /// Export the space as JSONL to stdout (episodes, aliases, facts, links)
     Export,
     /// Import a JSONL export into the space (idempotent)
     Import {
@@ -1112,8 +1112,27 @@ fn run() -> Result<(), String> {
             let report = engine
                 .import_jsonl(&space, &data)
                 .map_err(|e| e.to_string())?;
+            for why in &report.links_refused {
+                eprintln!("link left out: {why}");
+            }
+            let mut also = String::new();
+            for (count, one, many) in [
+                (report.links, "link", "links"),
+                (
+                    report.facts_updated,
+                    "fact brought up to date",
+                    "facts brought up to date",
+                ),
+            ] {
+                if count > 0 {
+                    also.push_str(&format!(
+                        ", {count} {}",
+                        if count == 1 { one } else { many }
+                    ));
+                }
+            }
             println!(
-                "imported {} episode{} ({} deduplicated), {} fact{}, {} alias{}",
+                "imported {} episode{} ({} deduplicated), {} fact{}, {} alias{}{also}",
                 report.episodes,
                 if report.episodes == 1 { "" } else { "s" },
                 report.deduplicated,
